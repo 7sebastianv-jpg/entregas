@@ -725,31 +725,136 @@ function hojaAjustes(confirmando) {
     <button class="btn primary" data-act="cerrar-hoja">Listo</button>`);
 }
 // ---------- Pasar datos entre apps (copiar y pegar) ----------
-function textoDatos() { return JSON.stringify({ app: 'entregas-deudas', copiado: new Date().toISOString(), datos: S }); }
+// "Todo" reemplaza la app de destino. "Un día" o "una semana" se agregan a lo que ya tenga.
+function textoDatos() { return JSON.stringify({ app: 'entregas-deudas', tipo: 'todo', copiado: new Date().toISOString(), datos: S }); }
+function textoParte(desde, hasta) {
+  const dias = S.dias.filter(d => d.fecha >= desde && d.fecha <= hasta), f = new Set(dias.map(d => d.fecha));
+  return JSON.stringify({ app: 'entregas-deudas', tipo: 'parte', desde, hasta, copiado: new Date().toISOString(),
+    datos: { productos: S.productos, trabajadores: S.trabajadores, dias, entregas: S.entregas.filter(e => f.has(e.dia)), pagos: S.pagos.filter(p => f.has(p.dia)) } });
+}
 function leerDatos(t) {
   try {
     const o = JSON.parse(String(t).trim()), d = o && o.datos ? o.datos : o;
     if (!d || !Array.isArray(d.productos) || !Array.isArray(d.trabajadores) || !Array.isArray(d.dias)) return null;
-    return completarEstado(d);
+    return { tipo: o.tipo === 'parte' ? 'parte' : 'todo', desde: o.desde, hasta: o.hasta, datos: completarEstado(d) };
   } catch (e) { return null; }
 }
-function hojaCopiar(manual) {
+const mismoNombre = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+function planAgregar(s, d) {
+  const usadosP = new Set(d.entregas.map(e => e.productoId)), usadosT = new Set([...d.entregas, ...d.pagos].map(e => e.trabajadorId));
+  return {
+    nuevos: d.dias.filter(x => !diaDe(s, x.fecha)).map(x => x.fecha).sort(),
+    repetidos: d.dias.filter(x => diaDe(s, x.fecha)).map(x => x.fecha).sort(),
+    prodNuevos: d.productos.filter(p => usadosP.has(p.id) && !s.productos.some(x => x.id === p.id || mismoNombre(x.nombre, p.nombre))).map(p => p.nombre),
+    trabNuevos: d.trabajadores.filter(t => usadosT.has(t.id) && !s.trabajadores.some(x => x.id === t.id || mismoNombre(x.nombre, t.nombre))).map(t => t.nombre),
+  };
+}
+// Agrega los días copiados. Cada día trae su propia copia de precios, que no se toca.
+// Productos y trabajadores se emparejan por nombre; los que no existan se crean.
+function agregarParte(s, d, reemplazar) {
+  const usadosP = new Set(d.entregas.map(e => e.productoId)), usadosT = new Set([...d.entregas, ...d.pagos].map(e => e.trabajadorId));
+  const mapP = {}, mapT = {};
+  for (const p of d.productos) {
+    let l = s.productos.find(x => x.id === p.id) || s.productos.find(x => mismoNombre(x.nombre, p.nombre));
+    if (!l && usadosP.has(p.id)) { l = JSON.parse(JSON.stringify(p)); s.productos.push(l); }
+    if (l) mapP[p.id] = l.id;
+  }
+  for (const t of d.trabajadores) {
+    let l = s.trabajadores.find(x => x.id === t.id) || s.trabajadores.find(x => mismoNombre(x.nombre, t.nombre));
+    if (!l && usadosT.has(t.id)) { l = JSON.parse(JSON.stringify(t)); s.trabajadores.push(l); }
+    if (l) mapT[t.id] = l.id;
+  }
+  const r = { agregados: [], reemplazados: [], saltados: [] };
+  for (const dia of [...d.dias].sort((a, b) => a.fecha.localeCompare(b.fecha))) {
+    const f = dia.fecha;
+    if (diaDe(s, f)) {
+      if (!reemplazar) { r.saltados.push(f); continue; }
+      s.dias = s.dias.filter(x => x.fecha !== f); s.entregas = s.entregas.filter(e => e.dia !== f); s.pagos = s.pagos.filter(p => p.dia !== f);
+      r.reemplazados.push(f);
+    } else r.agregados.push(f);
+    const precios = {};
+    for (const [pid, c] of Object.entries(dia.precios || {})) if (mapP[pid]) precios[mapP[pid]] = { ...c };
+    s.dias.push({ ...dia, precios });
+    for (const e of d.entregas.filter(e => e.dia === f)) s.entregas.push({ ...e, id: nuevoId(), productoId: mapP[e.productoId], trabajadorId: mapT[e.trabajadorId] });
+    for (const p of d.pagos.filter(p => p.dia === f)) s.pagos.push({ ...p, id: nuevoId(), trabajadorId: mapT[p.trabajadorId] });
+  }
+  return r;
+}
+// Qué días posteriores cambiaron de deuda, y de quién.
+function cambiosDeDeuda(antes, despues, desde) {
+  const out = {};
+  for (const t of despues.trabajadores) {
+    if (!antes.trabajadores.some(x => x.id === t.id)) continue;
+    const a = {}; for (const f of historialDeCuenta(antes, t.id)) a[f.fecha] = f.pendiente;
+    for (const f of historialDeCuenta(despues, t.id)) if (f.fecha > desde && f.fecha in a && a[f.fecha] !== f.pendiente) (out[f.fecha] = out[f.fecha] || []).push(t.nombre);
+  }
+  return out;
+}
+const fechaDia = f => new Date(f + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' });
+function hojaCopiarElegir() {
+  const dias = diasOrdenados(S).reverse();
+  const semanas = [...new Set(dias.map(d => periodo('semana', d.fecha).desde))];
   abrirHoja(`<h3>Copiar mis datos</h3>
-    ${manual ? '<p style="margin:0">Mantén presionado el texto, toca "Seleccionar todo" y luego "Copiar".</p>' : '<p style="margin:0">Listo, tus datos quedaron copiados. Ahora abre la otra app, toca ⋯ y luego "Pegar datos copiados".</p>'}
-    <textarea id="txt-datos" readonly style="width:100%;min-height:140px;font:13px monospace">${esc(textoDatos())}</textarea>
+    ${dias.length ? `<div class="field"><label for="c-dia">Un solo día</label><select id="c-dia">${dias.map(d => `<option value="${d.fecha}">${esc(fechaLarga(d.fecha))}</option>`).join('')}</select></div>
+    <button class="btn" data-act="copiar-dia">Copiar este día</button>
+    <div class="field"><label for="c-sem">Una semana</label><select id="c-sem">${semanas.map(l => `<option value="${l}">${esc(etiquetaPeriodo('semana', periodo('semana', l)))}</option>`).join('')}</select></div>
+    <button class="btn" data-act="copiar-semana">Copiar esta semana</button>
+    <p class="hint" style="margin:0;color:var(--muted)">Un día o una semana se <b>agregan</b> a lo que tenga la otra app.</p>` : ''}
+    <button class="btn" data-act="copiar-todo">Copiar todo</button>
+    <p class="hint" style="margin:0;color:var(--muted)">"Todo" <b>reemplaza</b> lo que tenga la otra app. Úsalo para un celular nuevo.</p>
+    <button class="btn quiet" data-act="cerrar-hoja">Cancelar</button>`);
+}
+let textoCopiado = '';
+function copiar(texto, que) {
+  textoCopiado = texto;
+  try { navigator.clipboard.writeText(texto).then(() => hojaCopiar(false, que), () => hojaCopiar(true, que)); } catch (e) { hojaCopiar(true, que); }
+}
+function hojaCopiar(manual, que) {
+  abrirHoja(`<h3>Copiar ${esc(que || 'mis datos')}</h3>
+    ${manual ? '<p style="margin:0">Mantén presionado el texto, toca "Seleccionar todo" y luego "Copiar".</p>' : '<p style="margin:0">Listo, quedó copiado. Ahora abre la otra app, toca ⋯ y luego "Pegar datos copiados".</p>'}
+    <textarea id="txt-datos" readonly style="width:100%;min-height:140px;font:13px monospace">${esc(textoCopiado)}</textarea>
     <button class="btn primary" data-act="cerrar-hoja">Listo</button>`);
   if (manual) { const t = $('#txt-datos'); t.focus(); t.select(); }
 }
 function hojaPegar(error, pendiente) {
-  const hay = S.productos.length || S.trabajadores.length || S.dias.length;
   abrirHoja(`<h3>Pegar datos copiados</h3>
-    <p style="margin:0">Mantén presionado el cuadro y toca "Pegar". Luego toca "Cargar estos datos".</p>
+    <p style="margin:0">Mantén presionado el cuadro y toca "Pegar". Luego toca "Revisar".</p>
     <textarea id="txt-pegar" style="width:100%;min-height:140px;font:13px monospace"></textarea>
-    ${hay ? '<div class="banner">Esta app ya tiene datos. Al cargar, se reemplazan por los que pegues.</div>' : ''}
     <p class="err" id="pegar-err" ${error ? '' : 'hidden'}>${esc(error || '')}</p>
-    <button class="btn primary" data-act="pegar-si">Cargar estos datos</button>
+    <button class="btn primary" data-act="pegar-revisar">Revisar</button>
     <button class="btn quiet" data-act="cerrar-hoja">Cancelar</button>`);
   if (pendiente) $('#txt-pegar').value = pendiente;
+}
+let pegado = null;
+function hojaRevisarPegado() {
+  const p = pegado, hay = S.productos.length || S.trabajadores.length || S.dias.length;
+  if (p.tipo === 'todo') {
+    abrirHoja(`<h3>Pegar todo</h3>
+      <p style="margin:0">Trae ${p.datos.trabajadores.length} trabajadores, ${p.datos.productos.length} productos y ${p.datos.dias.length} día${p.datos.dias.length === 1 ? '' : 's'}.</p>
+      ${hay ? '<div class="banner">Esta app ya tiene datos. Se van a <b>reemplazar todos</b> por los que pegaste. Si solo querías agregar unos días, en la otra app copia "un día" o "una semana".</div>' : ''}
+      <button class="btn ${hay ? 'danger' : 'primary'}" data-act="pegar-todo-si">${hay ? 'Sí, reemplazar todo' : 'Cargar estos datos'}</button>
+      <button class="btn quiet" data-act="cerrar-hoja">Cancelar</button>`);
+    return;
+  }
+  const pl = planAgregar(S, p.datos), lista = fs => fs.map(fechaDia).join(', ');
+  abrirHoja(`<h3>Agregar días</h3>
+    ${pl.nuevos.length ? `<p style="margin:0"><b>Días nuevos:</b> ${esc(lista(pl.nuevos))}</p>` : ''}
+    ${pl.repetidos.length ? `<div class="banner">Ya tienes anotado: ${esc(lista(pl.repetidos))}. Puedes dejar lo que tienes o cambiarlo por lo que pegaste.</div>` : ''}
+    ${pl.trabNuevos.length ? `<p style="margin:0">Trabajadores que se van a crear: ${esc(pl.trabNuevos.join(', '))}</p>` : ''}
+    ${pl.prodNuevos.length ? `<p style="margin:0">Productos que se van a crear: ${esc(pl.prodNuevos.join(', '))}</p>` : ''}
+    ${!pl.nuevos.length && !pl.repetidos.length ? '<p style="margin:0">Lo que pegaste no trae días.</p>' : ''}
+    ${pl.repetidos.length ? `<button class="btn primary" data-act="pegar-parte" data-reemplazar="1">${pl.nuevos.length ? 'Agregar y cambiar los repetidos' : 'Cambiar por lo que pegué'}</button>` : ''}
+    ${pl.nuevos.length ? `<button class="btn ${pl.repetidos.length ? '' : 'primary'}" data-act="pegar-parte" data-reemplazar="0">${pl.repetidos.length ? 'Agregar solo los días nuevos' : 'Agregar'}</button>` : ''}
+    <button class="btn quiet" data-act="cerrar-hoja">Cancelar</button>`);
+}
+function hojaResultadoPegado(r, cambios) {
+  const fs = Object.keys(cambios).sort();
+  abrirHoja(`<h3>Listo</h3>
+    ${r.agregados.length ? `<p style="margin:0">Agregados: ${esc(r.agregados.map(fechaDia).join(', '))}</p>` : ''}
+    ${r.reemplazados.length ? `<p style="margin:0">Cambiados: ${esc(r.reemplazados.map(fechaDia).join(', '))}</p>` : ''}
+    ${r.saltados.length ? `<p style="margin:0">Sin tocar (ya los tenías): ${esc(r.saltados.map(fechaDia).join(', '))}</p>` : ''}
+    ${fs.length ? `<div class="banner">Cambió lo que se debe en días siguientes:<br>${fs.map(f => `${esc(fechaDia(f))}: ${esc(cambios[f].join(', '))}`).join('<br>')}</div>` : ''}
+    <button class="btn primary" data-act="cerrar-hoja">Entendido</button>`);
 }
 
 // ---------- Hojas ----------
@@ -805,10 +910,10 @@ document.addEventListener('click', ev => {
     case 'ajustes': hojaAjustes(false); break;
     case 'borrar': hojaAjustes(true); break;
     case 'borrar-si': balFecha = null; S = estadoVacio(); guardar(); cerrarHoja(); tab = 'hoy'; render(); toast('Todo borrado.'); break;
-    case 'copiar-datos': {
-      try { navigator.clipboard.writeText(textoDatos()).then(() => hojaCopiar(false), () => hojaCopiar(true)); } catch (e) { hojaCopiar(true); }
-      break;
-    }
+    case 'copiar-datos': hojaCopiarElegir(); break;
+    case 'copiar-todo': copiar(textoDatos(), 'todo'); break;
+    case 'copiar-dia': { const f = $('#c-dia').value; copiar(textoParte(f, f), fechaLarga(f)); break; }
+    case 'copiar-semana': { const p = periodo('semana', $('#c-sem').value); copiar(textoParte(p.desde, p.hasta), 'la semana'); break; }
     case 'descargar-datos': {
       const a = document.createElement('a');
       a.href = URL.createObjectURL(new Blob([textoDatos()], { type: 'application/json' }));
@@ -816,11 +921,21 @@ document.addEventListener('click', ev => {
       toast('Copia descargada. Guárdala en Drive o en tu correo.'); break;
     }
     case 'pegar-datos': hojaPegar(); break;
-    case 'pegar-si': {
+    case 'pegar-revisar': {
       const t = $('#txt-pegar').value, d = leerDatos(t);
       if (!d) { hojaPegar('Ese texto no son datos de esta app. Vuelve a copiarlos en la otra app.', t); break; }
-      balFecha = null; S = d; guardar(); cerrarHoja(); tab = 'hoy'; render();
+      pegado = d; hojaRevisarPegado(); break;
+    }
+    case 'pegar-todo-si': {
+      balFecha = null; S = pegado.datos; pegado = null; guardar(); cerrarHoja(); tab = 'hoy'; render();
       toast(`Datos cargados: ${S.trabajadores.length} trabajadores y ${S.dias.length} día${S.dias.length === 1 ? '' : 's'}.`); break;
+    }
+    case 'pegar-parte': {
+      const antes = completarEstado(JSON.parse(JSON.stringify(S)));
+      const r = agregarParte(S, pegado.datos, el.dataset.reemplazar === '1');
+      const tocados = [...r.agregados, ...r.reemplazados].sort();
+      const cambios = tocados.length ? cambiosDeDeuda(antes, S, tocados[tocados.length - 1]) : {};
+      pegado = null; balFecha = null; guardar(); render(); hojaResultadoPegado(r, cambios); break;
     }
     case 'ejemplo': balFecha = null; S = datosDeEjemplo(hoy()); guardar(); cerrarHoja(); tab = 'hoy'; render(); toast('Datos de ejemplo cargados.'); break;
   }
