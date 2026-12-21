@@ -267,8 +267,10 @@ function pagadoDelDia(s, fecha, tid) { return pagosDe(s, fecha, tid).reduce((a, 
 
 // Factura de cada día, en orden: Total pendiente = Deuda anterior + Total del día − Pagado hoy.
 // Si un trabajador no lleva nada un día, su deuda se conserva igual.
+// Deuda con la que el trabajador empezó a usar la app (se carga una sola vez, con "Pegar datos").
+function saldoInicial(s, tid) { const t = s.trabajadores.find(x => x.id === tid); return (t && t.saldoInicial && t.saldoInicial.monto) || 0; }
 function historialDeCuenta(s, tid) {
-  let deuda = 0;
+  let deuda = saldoInicial(s, tid);
   return diasOrdenados(s).map(d => {
     const totalDia = totalDelDia(s, d.fecha, tid), pagado = pagadoDelDia(s, d.fecha, tid);
     const fila = { fecha: d.fecha, estado: d.estado, deudaAnterior: deuda, totalDia, pagado, pendiente: deuda + totalDia - pagado };
@@ -277,9 +279,9 @@ function historialDeCuenta(s, tid) {
   });
 }
 function facturaDe(s, fecha, tid) {
-  return historialDeCuenta(s, tid).find(f => f.fecha === fecha) || { fecha, deudaAnterior: 0, totalDia: 0, pagado: 0, pendiente: 0 };
+  return historialDeCuenta(s, tid).find(f => f.fecha === fecha) || { fecha, deudaAnterior: saldoInicial(s, tid), totalDia: 0, pagado: 0, pendiente: saldoInicial(s, tid) };
 }
-function deudaActual(s, tid) { const h = historialDeCuenta(s, tid); return h.length ? h[h.length - 1].pendiente : 0; }
+function deudaActual(s, tid) { const h = historialDeCuenta(s, tid); return h.length ? h[h.length - 1].pendiente : saldoInicial(s, tid); }
 // Decisión 29 sep 2026: nadie paga de más, así que ningún saldo puede quedar negativo.
 function cuentaSinNegativos(s, tid) { return historialDeCuenta(s, tid).every(f => f.pendiente >= 0); }
 
@@ -580,7 +582,8 @@ function hojaDetalleDeuda(tid) {
     const abonos = pagosDe(S, f.fecha, tid).map(p => `${esc(fmt.format(p.monto))} (${esc(horaCorta(p.hora))})`).join(', ');
     return `<tr><td>${esc(new Date(f.fecha + 'T12:00:00').toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short' }))}${abonos ? `<div class="meta">Abonos: ${abonos}</div>` : ''}</td>
       <td class="r">${pesos(f.totalDia)}</td><td class="r">${pesos(f.pagado)}</td><td class="r"><b>${pesos(f.pendiente)}</b></td></tr>`;
-  }).join('');
+  }).join('') + (t.saldoInicial && t.saldoInicial.monto ? `<tr><td>Deuda inicial<div class="meta">${esc(new Date(t.saldoInicial.fecha + 'T12:00:00').toLocaleDateString('es-CO', { day: 'numeric', month: 'short' }))}, antes de usar la app</div></td>
+      <td class="r"></td><td class="r"></td><td class="r"><b>${pesos(t.saldoInicial.monto)}</b></td></tr>` : '');
   abrirHoja(`<h3>${esc(t.nombre)}</h3>
     <div class="total-bar"><span class="label">Debe hoy</span>${pesos(deudaActual(S, tid))}</div>
     <div style="overflow-x:auto"><table class="hist"><thead><tr><th>Día</th><th class="r">Llevó</th><th class="r">Pagó</th><th class="r">Quedó</th></tr></thead><tbody>${filas || '<tr><td colspan="4">Sin movimientos.</td></tr>'}</tbody></table></div>
