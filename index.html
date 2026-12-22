@@ -505,7 +505,7 @@ function hojaTrabajadorDia(tid, fecha, error) {
          <div class="qty-row"><span>Devolvió</span>${stepper('dev', pid, dev, c.nombre)}</div>`
       : `<div class="meta">Se llevó ${ent} · Devolvió ${dev}</div>`;
     return `<div class="prod"><div class="prod-head"><span class="name">${esc(c.nombre)}</span><span class="meta">${pesos(c.precio)} c/u</span></div>
-      ${cuerpo}<div class="meta" id="sub-${pid}">Vendido ${ent - dev} · ${pesos((ent - dev) * c.precio)}</div></div>`;
+      ${cuerpo}<div class="meta" id="sub-${pid}">${vendidoTxt(ent, dev, c.precio)}</div></div>`;
   }).join('');
   const f = facturaDe(S, fecha, tid);
   const pagos = pagosDe(S, fecha, tid).map(p => `<div class="item"><div class="grow"><div class="name">${pesos(p.monto)}</div><div class="meta">${esc(horaCorta(p.hora))}</div></div>
@@ -519,7 +519,7 @@ function hojaTrabajadorDia(tid, fecha, error) {
     ${editable ? `<form id="form-pago" class="pay-row" novalidate>
         <div class="field" style="flex:1;min-width:0"><label for="pago-monto">Pagó (pesos)</label><input id="pago-monto" inputmode="numeric" autocomplete="off" placeholder="0"></div>
         <button class="btn primary" type="submit" style="width:auto;align-self:flex-end">Anotar pago</button></form>
-        ${f.pendiente > 0 ? `<button class="btn quiet" data-act="pago-todo">Pagó todo (${esc(fmt.format(f.pendiente))})</button>` : ''}
+        <button class="btn quiet" data-act="pago-todo" id="pago-todo" ${f.pendiente > 0 ? '' : 'style="display:none"'}>Pagó todo (${esc(fmt.format(f.pendiente))})</button>
         <p class="err" id="pago-err" hidden></p>` : (pagos ? '' : '<p class="empty" style="padding:0">No pagó nada este día.</p>')}
     <div class="fact" id="factura">${factura(f)}</div>
     <button class="btn primary" data-act="cerrar-hoja">Listo</button>`, { tid, fecha });
@@ -531,6 +531,7 @@ function hojaTrabajadorDia(tid, fecha, error) {
     hojaTrabajadorDia(tid, fecha); toast('Pago anotado.');
   });
 }
+const vendidoTxt = (ent, dev, precio) => `Vendido ${ent - dev} · ${pesos((ent - dev) * precio)}`;
 function factura(f) {
   return `<div><span>Deuda anterior</span>${pesos(f.deudaAnterior)}</div>
     <div><span>Total del día</span>${pesos(f.totalDia)}</div>
@@ -541,8 +542,21 @@ function factura(f) {
 function cambiarCantidad(tipo, pid, valor) {
   const { tid, fecha } = hojaCtx;
   const r = aplicar(tid, () => (tipo === 'dev' ? fijarDevuelto : fijarEntregado)(S, fecha, tid, pid, valor));
-  hojaTrabajadorDia(tid, fecha);
+  actualizarCantidad(tid, fecha, pid);
   if (r.error) toast(r.error);
+}
+// Cambia solo los números que dependen de la cantidad, sin volver a dibujar la hoja (así no parpadea).
+function actualizarCantidad(tid, fecha, pid) {
+  const e = entregaDe(S, fecha, tid, pid), ent = e ? e.entregado : 0, dev = e ? e.devuelto : 0;
+  const f = facturaDe(S, fecha, tid), todo = $('#pago-todo');
+  document.getElementById('ent-' + pid).value = ent;
+  document.getElementById('dev-' + pid).value = dev;
+  document.getElementById('sub-' + pid).innerHTML = vendidoTxt(ent, dev, diaDe(S, fecha).precios[pid].precio);
+  $('#factura').innerHTML = factura(f);
+  todo.style.display = f.pendiente > 0 ? '' : 'none';
+  todo.textContent = `Pagó todo (${fmt.format(f.pendiente)})`;
+  $('#pago-err').hidden = true;
+  $('#sheet-root .sheet > [role=alert]')?.remove();
 }
 
 function hojaPreciosDia(fecha) {
@@ -863,9 +877,10 @@ function abrirHoja(html, ctx = null) {
   const scroll = $('#sheet-root .sheet')?.scrollTop || 0;
   const mismo = ctx && hojaCtx && ctx.tid === hojaCtx.tid && ctx.fecha === hojaCtx.fecha;
   hojaCtx = ctx;
+  // Misma hoja ya abierta: se cambia solo el contenido, para no repetir la animación de entrada.
+  if (mismo) { const hoja = $('#sheet-root .sheet'); hoja.innerHTML = html; hoja.scrollTop = scroll; return; }
   $('#sheet-root').innerHTML = `<div class="sheet-wrap" data-act="fondo"><div class="sheet" role="dialog" aria-modal="true">${html}</div></div>`;
-  if (mismo) $('#sheet-root .sheet').scrollTop = scroll;
-  else { const first = $('#sheet-root form input'); if (first && !first.value) first.focus(); }
+  const first = $('#sheet-root form input'); if (first && !first.value) first.focus();
 }
 function cerrarHoja() { $('#sheet-root').innerHTML = ''; hojaCtx = null; }
 
